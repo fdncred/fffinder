@@ -52,7 +52,7 @@ Paths are always absolute; clients compute relative paths themselves. `size` is 
 }
 ```
 
-`scanning` is true while a location's index is being built and its results are incomplete. `finishing` is true after the scan, while fff-search still reads each file once to flag binaries; searches are complete then, but the CPU is busy.
+`scanning` is true while a location's index is being built. Its results are incomplete then, or come from the index saved by the last run, which can be out of date. `finishing` is true after the scan, while fff-search still reads each file once to flag binaries; searches are complete then, but the CPU is busy.
 
 ### `GET /v1/find`
 

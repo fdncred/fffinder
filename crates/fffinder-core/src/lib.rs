@@ -18,6 +18,7 @@ pub mod media;
 pub mod ops;
 pub mod pdf;
 pub mod places;
+pub mod saved_index;
 pub mod servers;
 pub mod subfolders;
 pub mod terminals;

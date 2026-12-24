@@ -127,8 +127,16 @@ pub fn run(args: args::Args) {
         if args.fps {
             cx.set_global(finder::ShowFps);
         }
-        // The control socket stays with the GUI.
+        // The control socket stays with the GUI, and so does saving the
+        // indexes at quit, which a window open for a moment shouldn't wait for.
         if picker.is_none() && !args.term {
+            let engine = server_engine.clone();
+            // Saved before the future, which quitting gives only 200 ms.
+            cx.on_app_quit(move |_| {
+                engine.save_indexes();
+                async {}
+            })
+            .detach();
             serve(server_engine, cx);
         }
         cx.on_action(move |_: &actions::Quit, cx: &mut App| {

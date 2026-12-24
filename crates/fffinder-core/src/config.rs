@@ -335,7 +335,8 @@ impl Default for Config {
 }
 
 /// fff-search's options, from Settings › Search Engine. The first five shape
-/// the indexes, so changing one rebuilds them; the rest apply to each search.
+/// the indexes, so changing one rebuilds them; the ones after `save_index`
+/// apply to each search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchSettings {
@@ -350,6 +351,9 @@ pub struct SearchSettings {
     pub content_index: bool,
     /// Keep the most-used files in memory for content search.
     pub preload_files: bool,
+    /// Save the indexes on disk, for searches to use after the next launch
+    /// until the folders have been scanned again.
+    pub save_index: bool,
     /// Letter case in content search.
     pub case: SearchCase,
     /// Content search skips files bigger than this, in megabytes.
@@ -369,6 +373,7 @@ impl Default for SearchSettings {
             git_recency: true,
             content_index: false,
             preload_files: false,
+            save_index: true,
             case: SearchCase::Smart,
             max_file_size_mb: 10,
             time_limit_secs: 5,

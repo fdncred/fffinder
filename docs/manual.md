@@ -81,7 +81,7 @@ fffinder [PATH] [OPTIONS]
 - `--fps`, with `--term`, shows in the status bar how many frames a second reach the terminal.
 - `--software-rendering` draws with Mesa's software renderers instead of a GPU, on Linux. It only applies when it starts the app, not when it hands off to a running copy. See [Without a GPU](#without-a-gpu-wsl2-and-virtual-machines).
 
-Indexing starts as soon as the app starts. The first scan has to finish before "This Computer" searches return results.
+Indexing starts as soon as the app starts. The very first scan has to finish before "This Computer" searches return results; later launches search the [saved index](#when-the-index-is-ready) meanwhile.
 
 macOS asks before an app reads Desktop, Documents, or Downloads. To index those and other protected folders without prompts, give fffinder Full Disk Access in System Settings > Privacy & Security, then reopen it.
 
@@ -362,7 +362,7 @@ Search results always show where each item is. Searches can't filter by size or 
 
 ### When the index is ready
 
-The index is kept in memory, not on disk, so each time fffinder starts it walks the search locations again. On a Mac with about 310,000 files in the home folder, that takes about 3 seconds. Apps aren't indexed (see [Search locations](#search-locations)); indexing `/Applications` as well used to double the count, nearly all of it files inside app bundles. After the scan, fff-search reads each file once to flag binaries, which took about 3 minutes on that Mac; the sidebar says "Finishing index…" meanwhile, and searches find everything. A search typed before the scan ends shows results from each location as soon as it's indexed. After that, searches take milliseconds, and watching keeps the index current while fffinder runs.
+fffinder saves the index of each search location on disk when its scan ends and again when you quit. At the next launch, searches use the saved index within a moment (about 50 ms for 260,000 files) while fffinder walks the locations again to catch what changed in between. Until that walk ends, a search can miss files added while fffinder was closed; then it runs again on its own. On a Mac with about 310,000 files in the home folder, the walk takes about 3 seconds. Both indexes are in memory until it ends. Turn off **Save indexes on disk** in [Settings › Search engine](#search-engine) to keep the index in memory only, which also deletes the saved ones. Apps aren't indexed (see [Search locations](#search-locations)); indexing `/Applications` as well used to double the count, nearly all of it files inside app bundles. After the scan, fff-search reads each file once to flag binaries, which took about 3 minutes on that Mac; the sidebar says "Finishing index…" meanwhile, and searches find everything. Without a saved index, as on the first launch, a search typed before the scan ends shows results from each location as soon as it's indexed. After that, searches take milliseconds, and watching keeps the index current while fffinder runs.
 
 ### What the index skips
 
@@ -991,13 +991,14 @@ These are fff-search's options. Each change applies and saves right away.
 | Rank recent git changes higher | In a git repository, files from the last 10 commits rank higher. | `search.git_recency` |
 | Index file contents | After scanning, index file contents so content searches skip non-matching files sooner. Uses more memory. | `search.content_index` |
 | Keep often-used files in memory | Load the most-opened files into memory for faster content search. | `search.preload_files` |
+| Save indexes on disk | Save each location's index on disk, so searches work right after the next launch (see [When the index is ready](#when-the-index-is-ready)). Turning it off deletes the saved indexes. | `search.save_index` |
 | Letter case in content search | **Smart** ignores case unless the text has a capital letter; **Match Case**; **Ignore Case**. | `search.case` |
 | Results shown | The most items a search lists: 100, 200, 500, 1000, 2000, or 5000. | `result_limit` |
 | Content search skips files over | 1 MB to 1000 MB (10 MB by default). | `search.max_file_size_mb` |
 | Content search time limit | After this long a content search stops and shows what it found so far, even when that is nothing: None, or 1 to 60 seconds (5 by default). The status bar then says "stopped at the time limit". | `search.time_limit_secs` |
 | Search threads | Threads for name searches; Auto uses one per processor core. Content search always uses fff-search's own threads, one per performance core on macOS and one per core elsewhere. | `search.threads` |
 
-Changing one of the five switches rebuilds every index, so the file counts under Search locations start over. The other controls apply to the next search, and a search on screen runs again.
+Changing one of the first five switches rebuilds every index, so the file counts under Search locations start over. The other controls apply to the next search, and a search on screen runs again.
 
 ### Appearance and text size
 
@@ -1091,6 +1092,7 @@ The `search` record:
 | `git_recency` | `true` | Rank files from recent git commits higher. |
 | `content_index` | `false` | Index file contents after scanning. |
 | `preload_files` | `false` | Keep often-used files in memory for content search. |
+| `save_index` | `true` | Save the indexes on disk for the next launch. |
 | `case` | `"smart"` | Content search case: `smart`, `sensitive`, or `insensitive`. |
 | `max_file_size_mb` | `10` | Content search skips bigger files. |
 | `time_limit_secs` | `5` | Content search time limit; `0` means none. |
@@ -1165,7 +1167,7 @@ http get --unix-socket $sock 'http://localhost/v1/find?query=readme&limit=5'
 The settings folder holds `settings.json`, `actions.nu`, and `window.json`, which records where the last window was. It also holds `settings.bad.json` if a settings file ever couldn't be read; see [settings.json](#settingsjson). The data folder holds:
 
 - `run/`: the socket and `server.json`, removed on a normal quit.
-- `gui/`: the frecency and search-history databases that rank Recents and repeat searches.
+- `gui/`: the frecency and search-history databases that rank Recents and repeat searches, and `indexes/`, the saved index of each search location (about 25 MB for 260,000 files). They hold file names, sizes, and dates, not contents, and only you can read them. Deleting them only makes the next launch wait for its scan.
 - `icons/v2/`: Finder icons cached as PNGs on macOS, one per extension and one per app or special folder.
 - `trash.json`: on macOS, where each item fffinder moved to the Trash came from, for Put Back.
 - `folder_views.json`: the view and sort last chosen in each folder, up to 2000 folders. Deleting it forgets them and nothing else.

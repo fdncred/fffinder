@@ -149,8 +149,7 @@ fn cache_dir() -> PathBuf {
 }
 
 /// A name for `key`'s PNG that stays the same from one build of fffinder
-/// to the next: FNV-1a over the path's bytes, the modification time, and
-/// the size, unlike std's hasher, which may change with Rust.
+/// to the next, from the path's bytes, the modification time, and the size.
 fn file_name(key: &Key) -> String {
     let (path, modified, px) = key;
     let nanos = modified
@@ -163,10 +162,7 @@ fn file_name(key: &Key) -> String {
         .iter()
         .chain(&nanos)
         .chain(&px);
-    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("{hash:016x}.png")
+    format!("{}.png", fffinder_core::saved_index::stable_name(bytes))
 }
 
 /// The PNG for `key`, made now if it isn't cached yet.

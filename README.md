@@ -164,5 +164,5 @@ The UI tests open the real window headlessly, click every control, and press its
 
 - fff-search skips hidden files unless the search location is itself a git repository. It also skips files a repository's `.gitignore` excludes, and outside git repositories it skips build and cache folders such as `node_modules` and `~/Library/Caches`. See [What the index skips](docs/manual.md#what-the-index-skips).
 - Searches can't filter by size or date. A Nushell filter can, on the results a search returns.
-- The first scan has to finish before searches return results. The search runs again on its own when the scan is done.
+- The very first scan has to finish before searches return results. Later launches search the index saved by the last run until their scan is done, and then the search runs again on its own.
 - Only the macOS build gets daily hands-on use so far. CI builds and tests Linux and Windows too, but expect rough edges there.

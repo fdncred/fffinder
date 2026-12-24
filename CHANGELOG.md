@@ -4,6 +4,10 @@ This file lists every notable change to fffinder. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- Indexes are saved on disk when a scan ends and when you quit, and restored at the next launch, so searches and Recents work at once instead of waiting for the scan. The scan still runs, and a search on screen runs again when it ends. "Save indexes on disk" in Settings › Search engine (`search.save_index`, on by default) turns this off and deletes the saved files. See [When the index is ready](docs/manual.md#when-the-index-is-ready).
+
 ### Changed
 
 - Updated fff-search from 0.11.0 to 0.12.1.
