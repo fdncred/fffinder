@@ -10,7 +10,7 @@ repository = "https://github.com/fdncred/fffinder"
 
 [workspace.dependencies]
 fffinder-core = { path = "crates/fffinder-core" }
-fff-search = "0.11.0"
+fff-search = "0.12.1"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 # Records keep their keys in file order, as Nushell prints them.

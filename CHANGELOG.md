@@ -2,6 +2,12 @@
 
 This file lists every notable change to fffinder. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Updated fff-search from 0.11.0 to 0.12.1.
+
 ## [0.5.2] - 2026-11-19
 
 This release takes items out of the search index as soon as they move to the Trash or are deleted, so searches and Recents no longer list them, and with watching off, what Put Back or Undo brings back returns to the index at once. On macOS, fffinder no longer asks for Full Disk Access at every launch on a Mac whose file modes keep it out of the privacy database.
