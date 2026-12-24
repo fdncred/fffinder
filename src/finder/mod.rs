@@ -336,6 +336,8 @@ pub struct Finder {
     quick_look_focus: FocusHandle,
     /// Quick Look's own window, while it's open (outside `--term` mode).
     quick_look_window: Option<AnyWindowHandle>,
+    /// Quick Look's window is on its way.
+    quick_look_opening: bool,
     /// Type-to-select: the letters typed so far and when the last arrived.
     type_select: String,
     type_select_at: Option<std::time::Instant>,
@@ -579,6 +581,7 @@ impl Finder {
             explore: None,
             quick_look_focus: cx.focus_handle(),
             quick_look_window: None,
+            quick_look_opening: false,
             item_menu_at: None,
             type_select: String::new(),
             type_select_at: None,

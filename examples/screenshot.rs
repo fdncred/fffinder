@@ -136,24 +136,26 @@ fn main() {
     });
 
     let dir = o.dir.clone();
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(o.width), px(o.height)),
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| Workspace::new(Location::Folder(dir), None, None, window, cx))
+            },
+        )
+    });
     let (handle, workspace) = cx
-        .update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(o.width), px(o.height)),
-                    })),
-                    focus: false,
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                move |window, cx| {
-                    cx.new(|cx| Workspace::new(Location::Folder(dir), None, None, window, cx))
-                },
-            )
-        })
+        .foreground_executor()
+        .block_test(opening)
         .expect("open window");
     let view = cx.update(|cx| workspace.read(cx).active().clone());
 

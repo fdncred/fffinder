@@ -11,6 +11,7 @@ This file lists every notable change to fffinder. The format follows [Keep a Cha
 ### Changed
 
 - Updated fff-search from 0.11.0 to 0.12.1.
+- Updated every other dependency to its latest release, including gpui-kit from 0.8.1 to 1.1.0.
 
 ## [0.5.2] - 2026-11-19
 

@@ -39,13 +39,14 @@ fn main() {
             fffinder::init(cx, AppState { engine, nu, terminals: None }, config.appearance);
             fffinder::watchdog::start(cx);
             cx.on_action(|_: &fffinder::actions::Quit, cx: &mut App| cx.quit());
-            let Some((handle, view)) = fffinder::open_window(start, None, None, cx) else {
-                return;
-            };
+            let opening = fffinder::open_window(start, None, None, cx);
             fffinder::settings::set_persist(false, cx);
             cx.activate(true);
 
             cx.spawn(async move |cx| {
+                let Some((handle, view)) = opening.await else {
+                    return;
+                };
                 let executor = cx.background_executor().clone();
                 // Give the first scan a head start, as a person would.
                 executor.timer(Duration::from_secs(5)).await;

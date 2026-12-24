@@ -249,7 +249,7 @@ impl Workspace {
         };
         self.close_tab(finder, window, cx);
         cx.defer(move |cx| {
-            crate::open_window(location, query, None, cx);
+            crate::open_window(location, query, None, cx).detach();
         });
     }
 

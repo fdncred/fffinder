@@ -466,7 +466,7 @@ impl PlatformWindow for TerminalWindow {
 
     /// The terminal's window isn't this process's.
     #[cfg(windows)]
-    fn get_raw_handle(&self) -> ::windows::Win32::Foundation::HWND {
-        ::windows::Win32::Foundation::HWND::default()
+    fn get_raw_handle(&self) -> gpui_windows::Win32::Foundation::HWND {
+        gpui_windows::Win32::Foundation::HWND::default()
     }
 }

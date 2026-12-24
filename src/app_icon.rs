@@ -10,7 +10,8 @@ use resvg::{tiny_skia, usvg};
 /// alpha.
 fn render(size: u32) -> Option<tiny_skia::Pixmap> {
     let svg = crate::assets::embedded("app-icon.svg")?;
-    let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).ok()?;
+    let tree =
+        usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
     let scale = size as f32 / tree.size().width().max(tree.size().height());
     resvg::render(

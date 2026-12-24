@@ -240,8 +240,15 @@ impl Finder {
             open.update(cx, |_, window, _| window.remove_window()).ok();
             return;
         }
-        // Open but without a window yet: it opens after this update, and a
-        // second press before then means it shouldn't.
+        // Its window is on its way: a second press before it opens means it
+        // shouldn't, and a third that it should after all.
+        if self.quick_look_opening {
+            match self.quick_look_open {
+                true => self.quick_look_closed(),
+                false => self.quick_look_open = true,
+            }
+            return;
+        }
         if self.quick_look_open {
             self.quick_look_closed();
             return;
@@ -270,31 +277,40 @@ impl Finder {
         options.app_owns_titlebar_drag = false;
         let (finder, finder_window) = (cx.entity(), window.window_handle());
         self.quick_look_open = true;
+        self.quick_look_opening = true;
         // A new window draws its first frame at once, which reads this
-        // browser, so it opens after this update.
-        cx.defer(move |cx| {
-            if !finder.read(cx).quick_look_open {
-                return;
-            }
-            let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| QuickLookWindow::new(&finder, finder_window, window, cx))
-            });
-            finder.update(cx, |this, cx| match opened {
-                Ok((handle, view)) => {
-                    this.quick_look_window = Some(handle);
-                    cx.observe_release(&view, |this, _, cx| {
-                        this.quick_look_window = None;
-                        this.quick_look_closed();
-                        this.forget_pdf_surface(Surface::QuickLook);
-                        cx.notify();
-                    })
-                    .detach();
-                }
-                Err(err) => {
-                    this.quick_look_closed();
-                    log::error!("opening Quick Look: {err}");
-                }
-            });
+        // browser; GPUI opens it after this update.
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| QuickLookWindow::new(&finder, finder_window, window, cx))
         });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, cx| {
+                this.quick_look_opening = false;
+                match opened {
+                    Ok((handle, _)) if !this.quick_look_open => {
+                        handle
+                            .update(cx, |_, window, _| window.remove_window())
+                            .ok();
+                    }
+                    Ok((handle, view)) => {
+                        this.quick_look_window = Some(handle);
+                        cx.observe_release(&view, |this, _, cx| {
+                            this.quick_look_window = None;
+                            this.quick_look_closed();
+                            this.forget_pdf_surface(Surface::QuickLook);
+                            cx.notify();
+                        })
+                        .detach();
+                    }
+                    Err(err) => {
+                        this.quick_look_closed();
+                        log::error!("opening Quick Look: {err}");
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }

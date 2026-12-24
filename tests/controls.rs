@@ -80,7 +80,6 @@ fn sort_menu_items(cx: &mut TestAppContext) {
     assert_eq!(
         ui.menu_labels(),
         [
-            "Sort By",
             "Name",
             "Date Modified",
             "Date Created",

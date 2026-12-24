@@ -103,9 +103,9 @@ pub fn run(args: args::Args) {
             QuitMode::Default
         });
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if cx.windows().is_empty() && cx.default_global::<Windows>().opening == 0 {
             let config = settings::current(cx);
-            open_window(start_location(None, &config), None, None, cx);
+            open_window(start_location(None, &config), None, None, cx).detach();
         }
     });
     app.run(move |cx: &mut App| {
@@ -129,6 +129,7 @@ pub fn run(args: args::Args) {
         }
         // The control socket stays with the GUI, and so does saving the
         // indexes at quit, which a window open for a moment shouldn't wait for.
+        let mut requests = None;
         if picker.is_none() && !args.term {
             let engine = server_engine.clone();
             // Saved before the future, which quitting gives only 200 ms.
@@ -137,7 +138,7 @@ pub fn run(args: args::Args) {
                 async {}
             })
             .detach();
-            serve(server_engine, cx);
+            requests = serve(server_engine, cx);
         }
         cx.on_action(move |_: &actions::Quit, cx: &mut App| {
             if picker.is_some() {
@@ -147,17 +148,30 @@ pub fn run(args: args::Args) {
         });
         cx.on_action(|_: &actions::NewWindow, cx: &mut App| {
             let config = settings::current(cx);
-            open_window(start_location(None, &config), None, None, cx);
+            open_window(start_location(None, &config), None, None, cx).detach();
         });
         if checks_access {
             cx.set_global(disk_access::Checked(access));
             cx.set_global(disk_access::IndexHeld(hold_index));
         }
-        open_window(start, args.query.clone(), picker, cx);
-        cx.activate(true);
-        if hold_index {
-            ask_for_disk_access(cx);
-        }
+        let opening = open_window(start, args.query.clone(), picker, cx);
+        cx.spawn(async move |cx| {
+            opening.await;
+            cx.update(|cx| {
+                cx.activate(true);
+                if hold_index {
+                    ask_for_disk_access(cx);
+                }
+            });
+            // Answered one at a time, and only once the first window is
+            // open, so a request never opens a second one beside it.
+            if let Some(requests) = requests {
+                while let Ok(request) = requests.recv().await {
+                    cx.update(|cx| handle_request(request, cx)).await;
+                }
+            }
+        })
+        .detach();
     });
 }
 
@@ -172,9 +186,14 @@ fn ask_for_disk_access(cx: &mut App) {
     }
 }
 
-/// Browser windows, oldest first, for requests that need "the window".
+/// Browser windows, for requests that need "the window".
 #[derive(Default)]
-struct Windows(Vec<(AnyWindowHandle, WeakEntity<workspace::Workspace>)>);
+struct Windows {
+    /// Oldest first.
+    open: Vec<(AnyWindowHandle, WeakEntity<workspace::Workspace>)>,
+    /// How many are on their way.
+    opening: usize,
+}
 
 impl Global for Windows {}
 
@@ -187,7 +206,7 @@ impl Global for ServerGuard {}
 /// and the tab it shows.
 fn frontmost(cx: &mut App) -> Option<(AnyWindowHandle, Entity<Finder>)> {
     let active = cx.active_window();
-    let windows = &mut cx.default_global::<Windows>().0;
+    let windows = &mut cx.default_global::<Windows>().open;
     windows.retain(|(_, view)| view.upgrade().is_some());
     let pick = windows
         .iter()
@@ -199,8 +218,12 @@ fn frontmost(cx: &mut App) -> Option<(AnyWindowHandle, Entity<Finder>)> {
     Some((handle, finder))
 }
 
-/// Answer the control socket (see `docs/protocol.md`).
-fn serve(engine: std::sync::Arc<Engine>, cx: &mut App) {
+/// Start the control socket (see `docs/protocol.md`), and return the requests
+/// that need a window, for [`handle_request`].
+fn serve(
+    engine: std::sync::Arc<Engine>,
+    cx: &mut App,
+) -> Option<async_channel::Receiver<server::UiRequest>> {
     let (tx, rx) = async_channel::unbounded();
     match server::start(engine, Some(tx)) {
         Ok(server) => {
@@ -211,21 +234,17 @@ fn serve(engine: std::sync::Arc<Engine>, cx: &mut App) {
                 async {}
             })
             .detach();
+            Some(rx)
         }
         Err(err) => {
             log::warn!("control socket: {err}");
-            return;
+            None
         }
     }
-    cx.spawn(async move |cx| {
-        while let Ok(request) = rx.recv().await {
-            cx.update(|cx| handle_request(request, cx));
-        }
-    })
-    .detach();
 }
 
-fn handle_request(request: server::UiRequest, cx: &mut App) {
+/// Answer `request`. The task ends once a window it opened is open.
+fn handle_request(request: server::UiRequest, cx: &mut App) -> Task<()> {
     use serde_json::json;
     use server::UiRequest;
     match request {
@@ -234,6 +253,7 @@ fn handle_request(request: server::UiRequest, cx: &mut App) {
                 .map(|(_, view)| view.read(cx).selection_json(all))
                 .ok_or_else(|| "no window is open".to_string());
             let _ = reply.send(answer);
+            Task::ready(())
         }
         UiRequest::Show {
             paths,
@@ -245,9 +265,10 @@ fn handle_request(request: server::UiRequest, cx: &mut App) {
                 paths.into_iter().partition(|p| !p.exists());
             if found.is_empty() {
                 let _ = reply.send(Err("none of the paths exist".into()));
-                return;
+                return Task::ready(());
             }
             let shown = found.len();
+            let mut opening = Task::ready(None);
             match frontmost(cx) {
                 Some((handle, view)) => {
                     let _ = handle.update(cx, |_, window, cx| {
@@ -260,13 +281,18 @@ fn handle_request(request: server::UiRequest, cx: &mut App) {
                         title,
                         paths: std::sync::Arc::new(found),
                     };
-                    open_window(location, None, None, cx);
+                    opening = open_window(location, None, None, cx);
                 }
             }
-            cx.activate(true);
-            let _ = reply.send(Ok(json!({ "shown": shown, "missing": missing })));
+            replied_once_open(
+                opening,
+                reply,
+                json!({ "shown": shown, "missing": missing }),
+                cx,
+            )
         }
         UiRequest::Open { path, query, reply } => {
+            let mut opening = Task::ready(None);
             match frontmost(cx) {
                 Some((handle, view)) => {
                     let _ = handle.update(cx, |_, window, cx| {
@@ -278,13 +304,27 @@ fn handle_request(request: server::UiRequest, cx: &mut App) {
                 }
                 None => {
                     let start = start_location(path.as_ref(), &settings::current(cx));
-                    open_window(start, query, None, cx);
+                    opening = open_window(start, query, None, cx);
                 }
             }
-            cx.activate(true);
-            let _ = reply.send(Ok(json!({ "ok": true })));
+            replied_once_open(opening, reply, json!({ "ok": true }), cx)
         }
     }
+}
+
+/// Bring the app forward and send `answer` once the window `opening` opens
+/// is there.
+fn replied_once_open(
+    opening: Task<Option<(AnyWindowHandle, Entity<Finder>)>>,
+    reply: server::Reply,
+    answer: serde_json::Value,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        opening.await;
+        cx.update(|cx| cx.activate(true));
+        let _ = reply.send(Ok(answer));
+    })
 }
 
 /// Kit, theme, shared state, key bindings, and menus.
@@ -376,7 +416,10 @@ fn placed_bounds(
 
 /// A new window at the usual size, in the middle of the screen.
 fn centered_place(cx: &App) -> (WindowBounds, Option<DisplayId>) {
-    (WindowBounds::centered(size(px(1100.), px(700.)), cx), None)
+    (
+        WindowBounds::centered(None, size(px(1100.), px(700.)), cx),
+        None,
+    )
 }
 
 /// Where a new browser window goes: where the last one was, or the middle of
@@ -440,12 +483,25 @@ pub fn window_options(title: SharedString) -> WindowOptions {
     }
 }
 
+/// Open a browser window. GPUI opens it once the current update is over.
+///
+/// # Arguments
+///
+/// * `start` - What it shows first
+/// * `query` - What it searches for, if anything
+/// * `picker` - Makes it a file chooser
+///
+/// # Returns
+///
+/// A task that ends when the window is open, with the window and the tab it
+/// shows, or `None` if it couldn't open. Dropping the task before then stops
+/// the window from opening, so detach it when the result isn't needed.
 pub fn open_window(
     start: Location,
     query: Option<String>,
     picker: Option<PickerOptions>,
     cx: &mut App,
-) -> Option<(AnyWindowHandle, Entity<Finder>)> {
+) -> Task<Option<(AnyWindowHandle, Entity<Finder>)>> {
     let title: SharedString = match picker {
         Some(PickerOptions { multiple: true }) => "Choose Files".into(),
         Some(_) => "Choose a File".into(),
@@ -462,7 +518,8 @@ pub fn open_window(
         display_id,
         ..window_options(title.clone())
     };
-    let result = gpui_kit::open_window(options, cx, move |window, cx| {
+    cx.default_global::<Windows>().opening += 1;
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&title);
         graphics::report(window);
         if picker.is_some() {
@@ -473,19 +530,23 @@ pub fn open_window(
         focus.focus(window, cx);
         view
     });
-    match result {
-        Ok((handle, view)) => {
-            cx.default_global::<Windows>()
-                .0
-                .push((handle, view.downgrade()));
-            let finder = view.read(cx).active().clone();
-            Some((handle, finder))
-        }
-        Err(err) => {
-            eprintln!("fffinder: could not open a window: {err}");
-            None
-        }
-    }
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| {
+            let windows = cx.default_global::<Windows>();
+            windows.opening -= 1;
+            match result {
+                Ok((handle, view)) => {
+                    windows.open.push((handle, view.downgrade()));
+                    Some((handle, view.read(cx).active().clone()))
+                }
+                Err(err) => {
+                    eprintln!("fffinder: could not open a window: {err}");
+                    None
+                }
+            }
+        })
+    })
 }
 
 #[cfg(test)]
