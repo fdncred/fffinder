@@ -336,6 +336,8 @@ pub struct Finder {
     quick_look_focus: FocusHandle,
     /// Quick Look's own window, while it's open (outside `--term` mode).
     quick_look_window: Option<AnyWindowHandle>,
+    /// Quick Look's window is on its way.
+    quick_look_opening: bool,
     /// Type-to-select: the letters typed so far and when the last arrived.
     type_select: String,
     type_select_at: Option<std::time::Instant>,
@@ -579,6 +581,7 @@ impl Finder {
             explore: None,
             quick_look_focus: cx.focus_handle(),
             quick_look_window: None,
+            quick_look_opening: false,
             item_menu_at: None,
             type_select: String::new(),
             type_select_at: None,
@@ -1375,6 +1378,7 @@ impl Finder {
             SearchScope::Computer => None,
             SearchScope::Folder => self.current_folder().map(Path::to_path_buf),
         };
+        let scope_for_retry = scope.clone();
         let query = self.query.clone();
         let contents = self.search_contents;
         // A filter applies after the search, so fetch more for it to work on.
@@ -1399,9 +1403,12 @@ impl Finder {
                     .timer(Duration::from_millis(50))
                     .await;
             }
-            let (rows, stats) = cx
+            let (rows, stats, pending) = cx
                 .background_spawn(async move {
-                    if contents {
+                    // Counted before the search, so an index that opens while
+                    // it runs isn't missed.
+                    let pending = engine.pending(scope.as_deref());
+                    let (rows, stats) = if contents {
                         content_search(&engine, &query, scope, request.limit)
                     } else {
                         let response = engine.search(&request);
@@ -1421,7 +1428,8 @@ impl Finder {
                             stopped: false,
                         };
                         (rows, stats)
-                    }
+                    };
+                    (rows, stats, pending)
                 })
                 .await;
             let retry = this
@@ -1439,18 +1447,14 @@ impl Finder {
                 })
                 .unwrap_or(false);
             if retry {
-                // The index is still being built: search again as soon as
-                // a location finishes indexing, or after a while anyway, as
-                // results from the rest come in. Asking takes each index's
-                // lock, which a scan may hold, so it's asked off the UI thread.
+                // Search again as soon as there's another index to look in:
+                // a saved one opened, or a location finished indexing. Asking
+                // takes each index's lock, which a scan may hold, so it's
+                // asked off the UI thread. A newer search drops this task.
                 let executor = cx.background_executor().clone();
                 cx.background_spawn(async move {
-                    let indexing = engine_for_retry.roots_indexing();
-                    for _ in 0..24 {
+                    while engine_for_retry.pending(scope_for_retry.as_deref()) >= pending.max(1) {
                         executor.timer(Duration::from_millis(25)).await;
-                        if engine_for_retry.roots_indexing() < indexing {
-                            break;
-                        }
                     }
                 })
                 .await;

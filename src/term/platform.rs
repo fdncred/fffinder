@@ -82,7 +82,7 @@ fn offscreen_renderer() -> Result<Box<dyn PlatformHeadlessRenderer>> {
 /// so wgpu's, through Direct3D 12 or Vulkan.
 #[cfg(windows)]
 fn offscreen_renderer() -> Result<Box<dyn PlatformHeadlessRenderer>> {
-    Ok(Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?))
+    Ok(Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?))
 }
 
 /// Shut the app down, put the terminal back, and exit. Runs as its own task,

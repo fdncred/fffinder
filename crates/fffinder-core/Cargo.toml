@@ -26,7 +26,7 @@ flate2 = "1"
 # Free space on a volume, for the status bar.
 fs4 = "1"
 # PDF pages for previews, drawn in pure Rust on every system.
-hayro = "0.8"
+hayro = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 # Renames that refuse a taken name (`renamex_np`, `renameat2`), so a copy or
@@ -39,7 +39,7 @@ xattr = "1"
 
 # Get Info's owner and size on disk, and drive kinds and names.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

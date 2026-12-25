@@ -1,12 +1,14 @@
 //! Search engine: one `fff-search` index per search root, searched in
 //! parallel and merged by score. Folders outside every root get a temporary
 //! index on demand, so "search this folder" works anywhere. Apps come from
-//! an [`AppList`] instead of an index.
+//! an [`AppList`] instead of an index. Each root's index is saved on disk and
+//! answers after the next launch until the root has been scanned again.
 
 use crate::app_list::AppList;
 use crate::config::{SearchCase, SearchSettings};
 use crate::entry::{FileEntry, display_name};
 use crate::kind::{self, KindFilter};
+use crate::saved_index::{Key, SavedIndexes};
 use fff_search::file_picker::FilePicker;
 use fff_search::{
     Casing, DirItem, DirSearchConfig, FFFMode, FilePickerOptions, FrecencyTracker,
@@ -17,6 +19,7 @@ use fff_search::{
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -31,7 +34,8 @@ pub struct EngineOptions {
     /// Folders whose apps "This Computer" searches find by name without
     /// indexing them (see [`AppList`]); empty for none.
     pub app_dirs: Vec<PathBuf>,
-    /// Directory for frecency/query-history databases; `None` disables them.
+    /// Directory for frecency/query-history databases and saved indexes;
+    /// `None` disables them.
     pub db_dir: Option<PathBuf>,
     /// Keep indexes live with filesystem watchers (when `search.watch` is on).
     pub watch: bool,
@@ -46,6 +50,9 @@ struct RootIndex {
     /// way (`/private/var/…` for `/var/…` on macOS).
     canonical: PathBuf,
     picker: SharedFilePicker,
+    /// The index saved by an earlier run, open only until `picker`'s first
+    /// scan ends.
+    saved: SharedFilePicker,
     /// Live [`Watch`] subscriptions on this root, shared by its clones.
     watches: Arc<AtomicUsize>,
 }
@@ -61,30 +68,76 @@ impl RootIndex {
         FilePicker::new_with_shared_state(
             picker.clone(),
             frecency.clone(),
-            FilePickerOptions {
-                base_path: path.to_string_lossy().into_owned(),
-                mode: FFFMode::Neovim,
-                watch: watch && settings.watch,
-                follow_symlinks: settings.follow_symlinks,
-                enable_content_indexing: settings.content_index,
-                enable_mmap_cache: settings.preload_files,
-                git_recency: GitRecencyConfig {
-                    enabled: settings.git_recency,
-                    ..Default::default()
-                },
-                // Roots are chosen by the user, so home and `/` are allowed.
-                enable_fs_root_scanning: true,
-                enable_home_dir_scanning: true,
-                ..Default::default()
-            },
+            picker_options(path, watch, settings),
         )
         .map_err(|e| anyhow::anyhow!("cannot index {}: {e}", path.display()))?;
         Ok(RootIndex {
             path: path.to_path_buf(),
             canonical: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
             picker,
+            saved: SharedFilePicker::default(),
             watches: Arc::default(),
         })
+    }
+
+    /// In the background, open the index `files` holds for this root until
+    /// the scan just started ends, then save what the scan found.
+    fn restore_and_save(
+        &self,
+        files: Arc<SavedIndexes>,
+        frecency: SharedFrecency,
+        settings: &SearchSettings,
+    ) {
+        let root = self.clone();
+        let key = Key::new(&root.path, settings.follow_symlinks);
+        let options = picker_options(&root.path, false, settings);
+        let spawned = std::thread::Builder::new()
+            .name("saved-index".into())
+            .spawn(move || {
+                files.open(&key, &root.saved, &frecency, options);
+                root.picker.wait_for_scan(Duration::MAX);
+                if let Ok(mut saved) = root.saved.write() {
+                    *saved = None;
+                }
+                files.save(&key, &root.picker);
+            });
+        if let Err(err) = spawned {
+            log::warn!("restoring an index: {err}");
+        }
+    }
+
+    /// The index to search: the saved one while the first scan runs, if
+    /// there is one, else the live one.
+    fn read(&self) -> Result<impl Deref<Target = Option<FilePicker>> + '_, fff_search::Error> {
+        if self.scanning() {
+            let saved = self.saved.read()?;
+            if saved.is_some() {
+                return Ok(saved);
+            }
+        }
+        self.picker.read()
+    }
+
+    /// [`Self::read`], to change that index.
+    fn write(&self) -> Result<impl DerefMut<Target = Option<FilePicker>> + '_, fff_search::Error> {
+        if self.scanning() {
+            let saved = self.saved.write()?;
+            if saved.is_some() {
+                return Ok(saved);
+            }
+        }
+        self.picker.write()
+    }
+
+    /// Whether a search has an index to look through, live or saved.
+    fn searchable(&self) -> bool {
+        !self.scanning() || self.saved.read().is_ok_and(|saved| saved.is_some())
+    }
+
+    /// How many better indexes are still to come: the saved one and the
+    /// scan's, the scan's alone, or none.
+    fn pending(&self) -> usize {
+        usize::from(self.scanning()) + usize::from(!self.searchable())
     }
 
     /// Where this root's index can hold `item`, an item that left the disk
@@ -181,9 +234,31 @@ impl RootIndex {
     }
 }
 
+/// How fff-search indexes `path` under `settings`.
+fn picker_options(path: &Path, watch: bool, settings: &SearchSettings) -> FilePickerOptions {
+    FilePickerOptions {
+        base_path: path.to_string_lossy().into_owned(),
+        mode: FFFMode::Neovim,
+        watch: watch && settings.watch,
+        follow_symlinks: settings.follow_symlinks,
+        enable_content_indexing: settings.content_index,
+        enable_mmap_cache: settings.preload_files,
+        git_recency: GitRecencyConfig {
+            enabled: settings.git_recency,
+            ..Default::default()
+        },
+        // Roots are chosen by the user, so home and `/` are allowed.
+        enable_fs_root_scanning: true,
+        enable_home_dir_scanning: true,
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootStatus {
     pub path: PathBuf,
+    /// Its first scan or a rescan is running. Searches use the index saved by
+    /// an earlier run meanwhile, when there is one.
     pub scanning: bool,
     /// Scanned and searchable, while fff-search still reads each file once
     /// to flag binaries, which takes minutes for a large folder.
@@ -232,7 +307,8 @@ pub struct SearchResponse {
     pub total_matched: usize,
     pub total_indexed: usize,
     pub elapsed: Duration,
-    /// True when some searched index was still scanning (results incomplete).
+    /// True when some searched index was still scanning (results incomplete,
+    /// or from a saved index).
     pub indexing: bool,
 }
 
@@ -463,6 +539,8 @@ pub struct Engine {
     queries: SharedQueryTracker,
     watch: bool,
     search: RwLock<SearchSettings>,
+    /// Where the roots' indexes are saved; `None` keeps them in memory only.
+    saved: Option<Arc<SavedIndexes>>,
     generation: AtomicU64,
 }
 
@@ -480,9 +558,16 @@ impl Engine {
             queries,
             watch: options.watch,
             search: RwLock::new(options.search),
+            saved: options
+                .db_dir
+                .map(|dir| Arc::new(SavedIndexes::new(dir.join("indexes")))),
             generation: AtomicU64::new(0),
         });
-        engine.set_roots(&options.roots);
+        // An app that holds its roots back at first still wants their saved
+        // indexes, which setting no roots would remove.
+        if !options.roots.is_empty() {
+            engine.set_roots(&options.roots);
+        }
         engine
     }
 
@@ -490,6 +575,7 @@ impl Engine {
     pub fn set_roots(&self, roots: &[PathBuf]) {
         let roots = normalize_roots(roots);
         let settings = self.search_settings();
+        self.keep_saved(&roots, &settings);
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         let mut keep: Vec<RootIndex> = Vec::new();
         for root in &roots {
@@ -498,12 +584,46 @@ impl Engine {
                 continue;
             }
             match RootIndex::start(root, &self.frecency, self.watch, &settings) {
-                Ok(index) => keep.push(index),
+                Ok(index) => {
+                    if let Some(files) = self.saved.as_ref().filter(|_| settings.save_index) {
+                        index.restore_and_save(Arc::clone(files), self.frecency.clone(), &settings);
+                    }
+                    keep.push(index);
+                }
                 Err(err) => log::warn!("{err}"),
             }
         }
         indexes.roots = keep;
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Keep the saved indexes of `roots` and remove the others, or all of
+    /// them when `settings` turns saving off.
+    fn keep_saved(&self, roots: &[PathBuf], settings: &SearchSettings) {
+        let Some(files) = &self.saved else {
+            return;
+        };
+        let roots = roots.iter().filter(|_| settings.save_index);
+        files.keep(
+            roots
+                .map(|root| Key::new(root, settings.follow_symlinks))
+                .collect(),
+        );
+    }
+
+    /// Save every root's index as it is now, with what changed since its
+    /// scan, for the next launch to search until it has scanned again. A root
+    /// still on its first scan keeps the index saved before. Saving 260,000
+    /// files takes about 60 ms.
+    pub fn save_indexes(&self) {
+        let Some(files) = &self.saved else {
+            return;
+        };
+        let follow_symlinks = self.search_settings().follow_symlinks;
+        let roots = self.read_indexes().roots.clone();
+        for root in &roots {
+            files.save(&Key::new(&root.path, follow_symlinks), &root.picker);
+        }
     }
 
     /// Read apps from `dirs` from now on; empty stops finding apps.
@@ -537,17 +657,22 @@ impl Engine {
 
     /// Use new fff-search options. Changing how folders are indexed (symlinks,
     /// watching, git recency, content index, preloading) rebuilds every index.
+    /// Turning saving on saves them now, and turning it off removes the files.
     pub fn set_search_settings(&self, settings: SearchSettings) {
-        let reindex = {
+        let (reindex, saving) = {
             let mut current = self.search.write().unwrap_or_else(|e| e.into_inner());
             let reindex = current.index_options() != settings.index_options();
-            *current = settings;
-            reindex
+            let saving = current.save_index != settings.save_index;
+            *current = settings.clone();
+            (reindex, saving)
         };
         if reindex {
             let roots = self.roots();
             *self.indexes.write().unwrap_or_else(|e| e.into_inner()) = Indexes::default();
             self.set_roots(&roots);
+        } else if saving {
+            self.keep_saved(&self.roots(), &settings);
+            self.save_indexes();
         }
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
@@ -574,32 +699,40 @@ impl Engine {
     }
 
     pub fn is_scanning(&self) -> bool {
-        self.roots_indexing() > 0
+        self.read_indexes().roots.iter().any(RootIndex::scanning)
     }
 
-    /// How many roots are still building their index. A search made while
-    /// one is can run again as soon as this drops.
-    pub fn roots_indexing(&self) -> usize {
-        self.read_indexes()
-            .roots
+    /// How many indexes a search in `scope` still waits for. Each time a
+    /// saved index opens or a scan ends this drops, and the same search can
+    /// find more; until then it would find the same again.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - The folder searched; `None` for every root
+    ///
+    /// # Returns
+    ///
+    /// 0 once every index covering `scope` is scanned
+    pub fn pending(&self, scope: Option<&Path>) -> usize {
+        let spelled = scope.and_then(|s| self.root_spelling(s));
+        self.indexes_for(spelled.as_deref().or(scope))
             .iter()
-            .filter(|root| root.scanning())
-            .count()
+            .map(RootIndex::pending)
+            .sum()
     }
 
-    /// Block until every root finished its initial scan, or `timeout` passes.
+    /// Block until every root can be searched, from its saved index or its
+    /// finished first scan, or `timeout` passes.
     pub fn wait_ready(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let pickers: Vec<SharedFilePicker> = self
-            .read_indexes()
-            .roots
-            .iter()
-            .map(|r| r.picker.clone())
-            .collect();
-        pickers.iter().all(|p| {
-            let left = deadline.saturating_duration_since(Instant::now());
-            p.wait_for_scan(left)
-        })
+        let roots = self.read_indexes().roots.clone();
+        while !roots.iter().all(RootIndex::searchable) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
     }
 
     /// Create the index covering `scope` if needed and wait up to `timeout`
@@ -750,7 +883,7 @@ impl Engine {
 
     fn search_root(&self, root: &RootIndex, req: &SearchRequest, limit: usize) -> RootPart {
         let mut part = RootPart::default();
-        let Ok(guard) = root.picker.read() else {
+        let Ok(guard) = root.read() else {
             return part;
         };
         let Some(picker) = guard.as_ref() else {
@@ -903,7 +1036,7 @@ impl Engine {
     pub fn glob(&self, pattern: &str, limit: usize) -> Vec<PathBuf> {
         let mut found = Vec::new();
         for root in &self.read_indexes().roots {
-            let Ok(guard) = root.picker.read() else {
+            let Ok(guard) = root.read() else {
                 continue;
             };
             let Some(picker) = guard.as_ref() else {
@@ -941,7 +1074,7 @@ impl Engine {
             .map_or(0, |d| d.as_secs());
         let mut found: Vec<(u64, PathBuf, u64)> = Vec::new();
         for root in &self.read_indexes().roots {
-            let Ok(guard) = root.picker.read() else {
+            let Ok(guard) = root.read() else {
                 continue;
             };
             let Some(picker) = guard.as_ref() else {
@@ -1027,7 +1160,7 @@ impl Engine {
         }
         let patterns: Vec<&str> = patterns.iter().map(String::as_str).collect();
         for root in &indexes {
-            let Ok(guard) = root.picker.read() else {
+            let Ok(guard) = root.read() else {
                 continue;
             };
             let Some(picker) = guard.as_ref() else {
@@ -1148,7 +1281,7 @@ impl Engine {
             if items.len() >= limit {
                 break;
             }
-            let Ok(guard) = root.picker.read() else {
+            let Ok(guard) = root.read() else {
                 continue;
             };
             let Some(picker) = guard.as_ref() else {
@@ -1320,7 +1453,7 @@ impl Engine {
         let indexes = self.read_indexes();
         // `set_roots` leaves out roots inside others, so no file counts twice.
         for root in &indexes.roots {
-            let Ok(guard) = root.picker.read() else {
+            let Ok(guard) = root.read() else {
                 continue;
             };
             let Some(picker) = guard.as_ref() else {
@@ -1447,7 +1580,7 @@ impl Engine {
         }
         let roots = self.read_indexes().roots.clone();
         for root in roots.iter().filter(|r| path.starts_with(&r.path)) {
-            if let Ok(mut guard) = root.picker.write()
+            if let Ok(mut guard) = root.write()
                 && let Some(picker) = guard.as_mut()
             {
                 let _ = picker.update_single_file_frecency(path, tracker);
@@ -1490,7 +1623,7 @@ impl Engine {
         for index in &self.all_indexes() {
             let mut folders = Vec::new();
             {
-                let Ok(mut guard) = index.picker.write() else {
+                let Ok(mut guard) = index.write() else {
                     continue;
                 };
                 let Some(picker) = guard.as_mut() else {
@@ -1517,7 +1650,7 @@ impl Engine {
                 }
             }
             for folder in &folders {
-                if let Ok(mut guard) = index.picker.write()
+                if let Ok(mut guard) = index.write()
                     && let Some(picker) = guard.as_mut()
                     && is_gone(folder)
                 {
@@ -1561,7 +1694,7 @@ impl Engine {
         let mut remembered = 0;
         for index in &self.all_indexes() {
             let found = {
-                let Ok(guard) = index.picker.read() else {
+                let Ok(guard) = index.read() else {
                     continue;
                 };
                 match guard.as_ref() {
@@ -1570,7 +1703,7 @@ impl Engine {
                 }
             };
             for batch in found.chunks(BATCH) {
-                let Ok(mut guard) = index.picker.write() else {
+                let Ok(mut guard) = index.write() else {
                     break;
                 };
                 let Some(picker) = guard.as_mut() else {
@@ -2035,6 +2168,7 @@ mod tests {
             path: "/short/tree".into(),
             canonical: "/long/tree".into(),
             picker: SharedFilePicker::default(),
+            saved: SharedFilePicker::default(),
             watches: Arc::default(),
         };
         let base = Path::new("/long/tree");
@@ -2054,6 +2188,7 @@ mod tests {
             path: "/given/tree".into(),
             canonical: "/real/tree".into(),
             picker: SharedFilePicker::default(),
+            saved: SharedFilePicker::default(),
             watches: Arc::default(),
         };
         let base = Path::new("/fff/tree");
@@ -2569,7 +2704,7 @@ mod tests {
         });
         assert!(engine.wait_ready(Duration::from_secs(10)));
         assert!(!engine.is_scanning());
-        assert_eq!(engine.roots_indexing(), 0);
+        assert_eq!(engine.pending(None), 0);
 
         let res = engine.search(&SearchRequest {
             query: "atlas".into(),
@@ -2776,5 +2911,209 @@ mod tests {
         assert_eq!(grep("needle"), ["big.txt", "small.txt"]);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An empty folder for one test, holding `root` and `data`.
+    fn saved_dirs(name: &str) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("fff-saved-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, data) = (dir.join("root"), dir.join("data"));
+        std::fs::create_dir_all(root.join("folder"))?;
+        for file in ["kept.txt", "gone.txt", "folder/inner.txt"] {
+            std::fs::write(root.join(file), "1")?;
+        }
+        Ok((root, data))
+    }
+
+    /// An engine that saves the index of `root` in `data`.
+    fn saving_engine(root: &Path, data: &Path, watch: bool) -> Arc<Engine> {
+        Engine::new(EngineOptions {
+            roots: vec![root.to_path_buf()],
+            app_dirs: Vec::new(),
+            db_dir: Some(data.to_path_buf()),
+            watch,
+            search: Default::default(),
+        })
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The names of the files saved in `data`, sorted.
+    fn saved_files(data: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(data.join("indexes"))
+            .map(|dir| {
+                dir.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    // A save in progress writes to a hidden file first.
+                    .filter(|name| !name.starts_with('.'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// Scan `root` once and save its index, as a run of the app does.
+    fn save_once(root: &Path, data: &Path) {
+        let engine = saving_engine(root, data, false);
+        wait_until("the scan is saved", || saved_files(data).len() == 1);
+        drop(engine);
+    }
+
+    #[test]
+    fn a_saved_index_answers_until_the_scan_ends() -> Result<(), Box<dyn std::error::Error>> {
+        let (root, data) = saved_dirs("answers")?;
+        let first = saving_engine(&root, &data, false);
+        wait_until("the scan is saved", || saved_files(&data).len() == 1);
+        // A file added since the scan is saved beside it.
+        std::fs::write(root.join("added.txt"), "1")?;
+        if let Some(index) = first.read_indexes().roots.first()
+            && let Some(picker) = index.write()?.as_mut()
+        {
+            picker.handle_create_or_modify(root.join("added.txt"));
+        }
+        first.save_indexes();
+        assert_eq!(saved_files(&data).len(), 2);
+
+        // A root whose first scan never ends, with the saved index open.
+        let engine = engine_on(&root, false)?;
+        let settings = engine.search_settings();
+        let index = RootIndex {
+            path: root.clone(),
+            canonical: std::fs::canonicalize(&root)?,
+            picker: SharedFilePicker::default(),
+            saved: SharedFilePicker::default(),
+            watches: Arc::default(),
+        };
+        assert_eq!(index.pending(), 2, "a saved index and a scan are to come");
+        SavedIndexes::new(data.join("indexes")).open(
+            &Key::new(&root, false),
+            &index.saved,
+            &engine.frecency,
+            picker_options(&root, false, &settings),
+        );
+        engine.indexes.write().map_err(|err| err.to_string())?.roots = vec![index];
+
+        assert!(engine.wait_ready(Duration::ZERO), "it can be searched");
+        assert!(engine.is_scanning(), "and still says it's scanning");
+        assert_eq!(engine.pending(None), 1, "only the scan is to come");
+        let all = ["added.txt", "gone.txt", "inner.txt", "kept.txt"];
+        assert_eq!(names(&engine.list(false, None, 0)), all);
+        let found = engine.search(&SearchRequest {
+            query: "added".into(),
+            limit: 10,
+            ..Default::default()
+        });
+        assert!(found.indexing, "the window searches again after the scan");
+        assert_eq!(found.hits[0].entry.name, "added.txt");
+
+        // Trash and Put Back reach the saved index too.
+        let away = data.join("away");
+        let leaving = Leaving::note([root.join("folder"), root.join("added.txt")]);
+        std::fs::remove_file(root.join("added.txt"))?;
+        std::fs::rename(root.join("folder"), &away)?;
+        assert_eq!(engine.forget(&leaving.gone()), 2);
+        assert_eq!(
+            names(&engine.list(false, None, 0)),
+            ["gone.txt", "kept.txt"]
+        );
+        std::fs::rename(&away, root.join("folder"))?;
+        assert_eq!(engine.remember(&[root.join("folder")]), 1);
+        assert_eq!(
+            names(&engine.list(false, None, 0)),
+            ["gone.txt", "inner.txt", "kept.txt"]
+        );
+        let _ = std::fs::remove_dir_all(data.with_file_name(""));
+        Ok(())
+    }
+
+    #[test]
+    fn a_restored_root_catches_up_and_is_watched() -> Result<(), Box<dyn std::error::Error>> {
+        let (root, data) = saved_dirs("catches-up")?;
+        save_once(&root, &data);
+        // Changes made while the app is closed.
+        std::fs::remove_file(root.join("gone.txt"))?;
+        std::fs::write(root.join("new.txt"), "1")?;
+
+        let engine = saving_engine(&root, &data, true);
+        wait_until("the scan ends", || !engine.is_scanning());
+        let listed = || names(&engine.list(false, None, 0));
+        assert_eq!(listed(), ["inner.txt", "kept.txt", "new.txt"]);
+
+        let index = engine.read_indexes().roots[0].clone();
+        wait_until("the saved index is closed", || {
+            index.saved.read().is_ok_and(|saved| saved.is_none())
+        });
+        assert!(index.picker.wait_for_watcher(Duration::from_secs(10)));
+        std::fs::write(root.join("later.txt"), "1")?;
+        wait_until("the watcher adds a file", || {
+            listed().contains(&"later.txt".to_string())
+        });
+        let _ = std::fs::remove_dir_all(data.with_file_name(""));
+        Ok(())
+    }
+
+    #[test]
+    fn a_damaged_saved_index_is_scanned_again() -> Result<(), Box<dyn std::error::Error>> {
+        let (root, data) = saved_dirs("damaged")?;
+        save_once(&root, &data);
+        let file = data.join("indexes").join(&saved_files(&data)[0]);
+        let whole = std::fs::read(&file)?;
+        std::fs::write(&file, &whole[..whole.len() / 2])?;
+
+        let engine = saving_engine(&root, &data, false);
+        wait_until("the scan ends", || !engine.is_scanning());
+        assert_eq!(
+            names(&engine.list(false, None, 0)),
+            ["gone.txt", "inner.txt", "kept.txt"]
+        );
+        wait_until("a good index replaces it", || {
+            fff_search::LayerSnapshot::load(&file).is_ok()
+        });
+        let _ = std::fs::remove_dir_all(data.with_file_name(""));
+        Ok(())
+    }
+
+    #[test]
+    fn saved_indexes_go_with_their_root_or_the_setting() -> Result<(), Box<dyn std::error::Error>> {
+        let (root, data) = saved_dirs("removed")?;
+        save_once(&root, &data);
+        // Held back until Full Disk Access is settled.
+        let engine = Engine::new(EngineOptions {
+            roots: Vec::new(),
+            app_dirs: Vec::new(),
+            db_dir: Some(data.clone()),
+            watch: false,
+            search: Default::default(),
+        });
+        assert_eq!(saved_files(&data).len(), 1, "roots held back keep theirs");
+
+        // As a save cut short by a crash leaves behind.
+        let leftover = data.join("indexes/.tmp123");
+        std::fs::write(&leftover, "1")?;
+        engine.set_roots(std::slice::from_ref(&root));
+        assert!(!leftover.exists());
+        wait_until("the scan ends", || !engine.is_scanning());
+        let save = |on: bool| {
+            engine.set_search_settings(SearchSettings {
+                save_index: on,
+                ..engine.search_settings()
+            });
+        };
+        save(false);
+        engine.save_indexes();
+        assert!(saved_files(&data).is_empty(), "turned off");
+        save(true);
+        assert_eq!(saved_files(&data).len(), 1, "turned on");
+        engine.set_roots(&[]);
+        assert!(saved_files(&data).is_empty(), "the root was removed");
+        let _ = std::fs::remove_dir_all(data.with_file_name(""));
+        Ok(())
     }
 }

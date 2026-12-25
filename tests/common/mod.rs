@@ -195,31 +195,29 @@ impl<'a> Ui<'a> {
         let start = Location::Folder(dir.to_path_buf());
         let picker = options.picker;
         let (handle, view, workspace) = if options.workspace {
-            let (handle, workspace) = cx
-                .update(|cx| {
-                    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                        let view = cx.new(|cx| {
-                            fffinder::workspace::Workspace::new(start, None, picker, window, cx)
-                        });
-                        let focus = view.read(cx).active().read(cx).files_focus_handle();
-                        focus.focus(window, cx);
-                        view
-                    })
+            let opening = cx.update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    let view = cx.new(|cx| {
+                        fffinder::workspace::Workspace::new(start, None, picker, window, cx)
+                    });
+                    let focus = view.read(cx).active().read(cx).files_focus_handle();
+                    focus.focus(window, cx);
+                    view
                 })
-                .unwrap();
+            });
+            let (handle, workspace) = cx.foreground_executor().block_test(opening).unwrap();
             let view = workspace.read_with(cx, |w, _| w.active().clone());
             (handle, view, Some(workspace))
         } else {
-            let (handle, view) = cx
-                .update(|cx| {
-                    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                        let view = cx.new(|cx| Finder::new(start, None, picker, window, cx));
-                        let focus = view.read(cx).files_focus_handle();
-                        focus.focus(window, cx);
-                        view
-                    })
+            let opening = cx.update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    let view = cx.new(|cx| Finder::new(start, None, picker, window, cx));
+                    let focus = view.read(cx).files_focus_handle();
+                    focus.focus(window, cx);
+                    view
                 })
-                .unwrap();
+            });
+            let (handle, view) = cx.foreground_executor().block_test(opening).unwrap();
             (handle, view, None)
         };
         let root = dir.to_path_buf();

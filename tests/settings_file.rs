@@ -206,9 +206,13 @@ fn a_file_chooser_opens_in_the_middle_and_a_browser_where_the_last_was(cx: &mut 
     .unwrap();
     let open = |ui: &mut Ui, picker: Option<PickerOptions>| -> AnyWindowHandle {
         let start = Location::Folder(ui.dir.clone());
+        let opening = ui
+            .cx
+            .update(|cx| fffinder::open_window(start, None, picker, cx));
         let (handle, _) = ui
             .cx
-            .update(|cx| fffinder::open_window(start, None, picker, cx))
+            .foreground_executor()
+            .block_test(opening)
             .expect("a window");
         ui.settle();
         handle

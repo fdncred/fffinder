@@ -43,7 +43,7 @@ fn search_engine_controls(
 ) -> impl IntoElement {
     let search = finder.config.search.clone();
     type Field = fn(&mut fffinder_core::SearchSettings) -> &mut bool;
-    let switches: [(&'static str, &'static str, bool, Field); 5] = [
+    let switches: [(&'static str, &'static str, bool, Field); 6] = [
         (
             "follow-symlinks",
             "Follow symbolic links",
@@ -73,6 +73,12 @@ fn search_engine_controls(
             "Keep often-used files in memory",
             search.preload_files,
             |s| &mut s.preload_files,
+        ),
+        (
+            "save-index",
+            "Save indexes on disk",
+            search.save_index,
+            |s| &mut s.save_index,
         ),
     ];
     let case = match search.case {
@@ -480,7 +486,7 @@ impl Finder {
                             div()
                                 .text_size(ui(12.))
                                 .text_color(muted)
-                                .child("fff-search’s options. Changing a switch rebuilds the indexes."),
+                                .child("fff-search’s options. The first five switches rebuild the indexes."),
                         )
                         .child(search_engine_controls(finder, &view, muted, window))
                         .child(section("APPEARANCE", cx))

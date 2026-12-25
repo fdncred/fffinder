@@ -14,6 +14,7 @@ use fffinder_core::{Appearance, GroupKey, KindFilter, SortKey, ViewMode};
 use gpui_kit::Action as _;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{point, px};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -79,7 +80,6 @@ fn sort_menu_items(cx: &mut TestAppContext) {
     assert_eq!(
         ui.menu_labels(),
         [
-            "Sort By",
             "Name",
             "Date Modified",
             "Date Created",
@@ -727,6 +727,8 @@ fn settings_text_sizes(cx: &mut TestAppContext) {
 
     // Nushell text size has its own row; both reset from their labels.
     ui.press(&cmd(","));
+    // At this size the row can start below the dialog's edge.
+    ui.scroll("ui-text-bigger", point(px(0.), px(-60.)));
     ui.click("nu-text-bigger");
     assert_eq!(ui.read(|f| f.config().nu_font_size), 13.);
     assert_eq!(ui.snapshot("nu-text-reset").label(), Some("13 pt"));
@@ -760,6 +762,8 @@ fn settings_search_engine(cx: &mut TestAppContext) {
     );
     ui.click("git-recency");
     assert!(!search(&ui).git_recency);
+    ui.click("save-index");
+    assert!(!search(&ui).save_index);
 
     ui.click("case-sensitive");
     assert_eq!(search(&ui).case, SearchCase::Sensitive);

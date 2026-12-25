@@ -129,11 +129,14 @@ impl Finder {
         if self.picker.is_some() {
             return;
         }
-        cx.defer(move |cx| {
+        // One after another, since each is placed beside those already open.
+        cx.spawn(async move |_, cx| {
             for location in locations {
-                crate::open_window(location, None, None, cx);
+                cx.update(|cx| crate::open_window(location, None, None, cx))
+                    .await;
             }
-        });
+        })
+        .detach();
     }
 
     /// Cmd+T. Without tabs (a picker), a new window instead.

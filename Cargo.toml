@@ -10,7 +10,7 @@ repository = "https://github.com/fdncred/fffinder"
 
 [workspace.dependencies]
 fffinder-core = { path = "crates/fffinder-core" }
-fff-search = "0.11.0"
+fff-search = "0.12.1"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 # Records keep their keys in file order, as Nushell prints them.
@@ -62,7 +62,8 @@ term = [
     "dep:crossterm",
     "dep:flate2",
     "dep:futures",
-    "dep:gpui-pre-wgpu",
+    "dep:gpui_renderer_wgpu",
+    "dep:gpui-windows",
     "dep:libc",
     "dep:quantette",
     "dep:raw-window-handle",
@@ -70,7 +71,7 @@ term = [
 
 [dependencies]
 fffinder-core.workspace = true
-gpui-kit = "0.8.1"
+gpui-kit = "1.1.0"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -90,9 +91,8 @@ ttf-parser = "0.25"
 lscolors = { version = "0.21", default-features = false }
 # PDF previews: the pixel buffer GPUI takes drawn pages in.
 image = { version = "0.25", default-features = false }
-# The app icon drawn at run time for the macOS Dock and X11 windows; GPUI
-# already builds it to draw SVGs.
-resvg = { version = "0.46", default-features = false }
+# The app icon drawn at run time for the macOS Dock and X11 windows.
+resvg = { version = "0.51", default-features = false }
 # `term` feature: terminal input and raw mode, frames as kitty graphics escape
 # codes, putting the terminal back at exit, and the types GPUI's platform
 # traits are written in.
@@ -134,7 +134,12 @@ wait-timeout = "0.2"
 # Explorer has them. `png` saves the thumbnails.
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
-windows = { version = "0.62", features = [
+# The `windows` release GPUI is built on: its window trait returns that
+# release's `HWND`. Only for the `term` feature; keep it at GPUI's version.
+gpui-windows = { package = "windows", version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+] }
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
@@ -148,7 +153,7 @@ windows = { version = "0.62", features = [
 # `term` feature: frames drawn offscreen with wgpu, since GPUI has no offscreen
 # renderer of its own on Windows, and turned into sixel images of at most 256
 # colors each for terminals without kitty graphics.
-gpui-pre-wgpu = { version = "0.3.10", optional = true, features = ["test-support"] }
+gpui_renderer_wgpu = { version = "0.3", optional = true, features = ["test-support"] }
 quantette = { version = "0.6", optional = true, default-features = false, features = ["threads"] }
 
 # Embeds the app icon in the Windows executable.
@@ -156,7 +161,7 @@ quantette = { version = "0.6", optional = true, default-features = false, featur
 embed-resource = "3"
 
 [dev-dependencies]
-gpui-kit = { version = "0.8.1", features = ["test-support"] }
+gpui-kit = { version = "1.1.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The sixel encoder's tests run everywhere: they quantize as Windows does, and
 # decode what it writes with a decoder of someone else's.
@@ -175,13 +180,13 @@ codegen-units = 16
 inherits = "release"
 
 [profile.dev.package]
-gpui-pre = { opt-level = 3 }
+gpui = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-base = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
-gpui-pre-platform = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
 fff-search = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
+harfrust = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 resvg = { opt-level = 3 }
