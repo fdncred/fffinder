@@ -1206,7 +1206,7 @@ The app, its bundle, and its packages are named fffinder, all lowercase: the pac
 
 ## Building
 
-You need Rust 1.92 or newer, Nushell 0.116 for the scripts, and each platform's build tools and libraries below.
+You need Rust 1.95 or newer, Nushell 0.116 for the scripts, and each platform's build tools and libraries below.
 
 ### macOS
 
