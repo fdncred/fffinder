@@ -2,7 +2,9 @@
 
 This file lists every notable change to fffinder. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-24
+
+This release saves the search index on disk, so searches and Recents work right after launch instead of waiting for the scan. It also updates every dependency, and building from source now needs Rust 1.95.
 
 ### Added
 
@@ -12,6 +14,8 @@ This file lists every notable change to fffinder. The format follows [Keep a Cha
 
 - Updated fff-search from 0.11.0 to 0.12.1.
 - Updated every other dependency to its latest release, including gpui-kit from 0.8.1 to 1.1.0.
+- Building from source needs Rust 1.95 or newer, up from 1.92.
+- The README is shorter and links to the manual for the details.
 
 ## [0.5.2] - 2026-11-19
 
@@ -213,6 +217,7 @@ fffinder can now manage files as well as find them. Unless a line says otherwise
 - On Windows, `fffinder --term` clicks land on whole cells and emoji are one color. In Windows Terminal, which gets sixel images, frames are drawn at 10 by 20 pixels a character cell, so text looks softer than with kitty graphics, and images have at most 256 colors.
 - Connect to Server can't mount SFTP on macOS. On Linux it can't ask for a password, so put the user name in the address and keep the password in your keyring.
 
+[0.6.0]: https://github.com/fdncred/fffinder/releases/tag/v0.6.0
 [0.5.2]: https://github.com/fdncred/fffinder/releases/tag/v0.5.2
 [0.5.1]: https://github.com/fdncred/fffinder/releases/tag/v0.5.1
 [0.5.0]: https://github.com/fdncred/fffinder/releases/tag/v0.5.0
